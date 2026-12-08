@@ -1,0 +1,10 @@
+{
+  "description": "A personal life dashboard for Elya to manage finances, journal entries, habits, tasks, goals, and calendar events in one calm, organized space.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}
