@@ -37,7 +37,8 @@
 .noise { position: absolute; inset: 0; opacity: .035; background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='.8'/%3E%3C/svg%3E"); }
 .sidebar-rail { position: fixed; z-index: 20; left: 18px; top: 18px; bottom: 18px; width: 68px; padding: 10px; border-radius: 24px; background: #0a0a0b; color: #aaa; display: flex; flex-direction: column; align-items: center; box-shadow: 0 18px 55px rgba(0,0,0,.22); }
 .brand { height: 52px; display: grid; place-items: center; margin-bottom: 22px; }
-.logo-mark { width: 33px; height: 33px; display: inline-grid; place-items: center; color: #0a0a0a; background: #fafafa; border-radius: 50% 50% 46% 54%; font: 500 23px/1 Georgia,serif; font-style: italic; transform: rotate(-4deg); box-shadow: 0 0 0 1px rgba(0,0,0,.15), inset -3px -3px 8px rgba(0,0,0,.1); }
+.logo-mark { width: 33px; height: 33px; display: inline-block; border-radius: 50%; object-fit: cover; box-shadow: 0 0 0 1px rgba(0,0,0,.15), 0 2px 8px rgba(0,0,0,.15); }
+.lock-card .logo-mark { width: 68px; height: 68px; }
 .sidebar-rail nav { display: flex; flex: 1; flex-direction: column; gap: 5px; }
 .sidebar-rail button { border: 0; background: transparent; color: #8d8d8f; width: 46px; height: 46px; display: grid; place-items: center; border-radius: 15px; cursor: pointer; transition: .3s var(--ease); }
 .sidebar-rail button:hover { color: #fff; transform: scale(1.06); }

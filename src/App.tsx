@@ -71,7 +71,7 @@ function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden>{paths[name]}</svg>;
 }
 
-function Logo() { return <span className="logo-mark">e</span>; }
+function Logo() { return <img className="logo-mark" src="/elya-logo.png" alt="Elya" />; }
 function GlassCard({ children, className = "", onClick }: { children: ReactNode; className?: string; onClick?: () => void }) {
   return <section className={`glass-card ${className}`} onClick={onClick}>{children}</section>;
 }
