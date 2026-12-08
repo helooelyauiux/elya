@@ -1,4 +1,5 @@
-import { FormEvent, ReactNode, useEffect, useMemo, useState } from "react";
+import { FormEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { cloudConfigured, hasSession, loadKey, saveKey, signIn, signOut } from "./cloud";
 
 type Page = "Home" | "Finances" | "Journal" | "Calendar" | "Trackers" | "Planner" | "Insights" | "Settings";
 type Mood = "Calm" | "Bright" | "Tender" | "Tired";
@@ -48,6 +49,42 @@ function useStored<T>(key: string, seed: T) {
   return [value, setValue] as const;
 }
 
+// Same as useState, but loads from / saves to your Supabase database so every device sees the same data.
+type SyncStatus = "idle" | "loading" | "ready" | "saveError" | "error";
+function useCloud<T>(key: string, seed: T, enabled: boolean) {
+  const [value, setValue] = useState<T>(seed);
+  const [status, setStatus] = useState<SyncStatus>("idle");
+  const lastSaved = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let alive = true;
+    setStatus("loading");
+    loadKey<T>(key)
+      .then(remote => {
+        if (!alive) return;
+        if (remote !== undefined) { lastSaved.current = JSON.stringify(remote); setValue(remote); }
+        setStatus("ready");
+      })
+      .catch(() => { if (alive) setStatus("error"); });
+    return () => { alive = false; };
+  }, [key, enabled]);
+
+  useEffect(() => {
+    if (status !== "ready" && status !== "saveError") return;
+    const json = JSON.stringify(value);
+    if (json === lastSaved.current) return;
+    const timer = setTimeout(() => {
+      saveKey(key, value)
+        .then(() => { lastSaved.current = json; setStatus("ready"); })
+        .catch(() => setStatus("saveError"));
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [value, status, key]);
+
+  return [value, setValue, status] as const;
+}
+
 type IconName = "home" | "wallet" | "book" | "calendar" | "pulse" | "check" | "chart" | "settings" | "plus" | "search" | "pin" | "arrow" | "trash" | "moon" | "sun" | "lock" | "more" | "download" | "chevron";
 const paths: Record<IconName, ReactNode> = {
   home: <><path d="m3 10 9-7 9 7"/><path d="M5 9v11h14V9M9 20v-6h6v6"/></>,
@@ -86,13 +123,15 @@ function Toggle({ checked, onChange }: { checked: boolean; onChange: () => void 
 }
 
 export default function App() {
-  const [unlocked, setUnlocked] = useState(() => sessionStorage.getItem("elya-unlocked") === "true");
+  const [unlocked, setUnlocked] = useState(() => cloudConfigured && hasSession());
+  const [lockError, setLockError] = useState("");
   const [page, setPage] = useState<Page>("Home");
   const [dark, setDark] = useStored("elya-theme", false);
   const [clock24, setClock24] = useStored("elya-clock", false);
-  const [entries, setEntries] = useStored<JournalEntry[]>("elya-journal_entries", initialEntries);
-  const [tasks, setTasks] = useStored<Task[]>("elya-tasks", initialTasks);
-  const [transactions, setTransactions] = useStored<Transaction[]>("elya-transactions", initialTransactions);
+  const [entries, setEntries, entriesStatus] = useCloud<JournalEntry[]>("journal_entries", initialEntries, unlocked);
+  const [tasks, setTasks, tasksStatus] = useCloud<Task[]>("tasks", initialTasks, unlocked);
+  const [transactions, setTransactions, transactionsStatus] = useCloud<Transaction[]>("transactions", initialTransactions, unlocked);
+  const statuses = [entriesStatus, tasksStatus, transactionsStatus];
   const [journalOpen, setJournalOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [entryDate, setEntryDate] = useState(todayISO);
@@ -107,12 +146,24 @@ export default function App() {
 
   function openJournal(date = todayISO) { setEntryDate(date); setJournalOpen(true); }
   function addEntry(entry: Omit<JournalEntry, "id">) { setEntries([{ ...entry, id: Date.now() }, ...entries]); }
-  function unlock(e: FormEvent<HTMLFormElement>) {
+  async function unlock(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const data = new FormData(e.currentTarget);
-    if (String(data.get("password")).trim()) { sessionStorage.setItem("elya-unlocked", "true"); setUnlocked(true); }
+    const password = String(new FormData(e.currentTarget).get("password") || "");
+    setLockError("");
+    if (!cloudConfigured) { setLockError("Your database keys are missing. Add them in Vercel, then redeploy."); return; }
+    try { await signIn(password); setUnlocked(true); }
+    catch (err) { setLockError(err instanceof Error ? err.message : "Something went wrong."); }
   }
-  if (!unlocked) return <LockScreen onUnlock={unlock} dark={dark}/>;
+  function lock() { signOut(); setUnlocked(false); }
+
+  // If the saved sign-in expired, go back to the lock screen.
+  useEffect(() => {
+    if (unlocked && statuses.includes("error") && !hasSession()) setUnlocked(false);
+  });
+
+  if (!unlocked) return <LockScreen onUnlock={unlock} dark={dark} error={lockError}/>;
+  if (statuses.includes("error")) return <div className={`lock-screen ${dark ? "dark-theme" : ""}`}><Ambient/><div className="lock-card"><Logo/><h1>Couldn't reach your space.</h1><p>Check your connection and try again. Nothing was lost.</p><button className="pill-button" onClick={() => location.reload()}>Try again</button></div></div>;
+  if (statuses.some(s => s === "idle" || s === "loading")) return <div className={`lock-screen ${dark ? "dark-theme" : ""}`}><Ambient/><div className="lock-card"><Logo/><h1>Opening your space…</h1></div></div>;
 
   const pageProps = { entries, setEntries, tasks, setTasks, transactions, setTransactions, openJournal, clock24 };
   return (
@@ -141,7 +192,7 @@ export default function App() {
           {page === "Trackers" && <TrackersPage/>}
           {page === "Planner" && <PlannerPage {...pageProps}/>}
           {page === "Insights" && <InsightsPage entries={entries} transactions={transactions}/>}
-          {page === "Settings" && <SettingsPage dark={dark} setDark={setDark} clock24={clock24} setClock24={setClock24} entries={entries} transactions={transactions} tasks={tasks}/>}
+          {page === "Settings" && <SettingsPage onLock={lock} saveFailed={statuses.includes("saveError")} dark={dark} setDark={setDark} clock24={clock24} setClock24={setClock24} entries={entries} transactions={transactions} tasks={tasks}/>}
         </div>
       </main>
       <nav className="mobile-dock">{navItems.slice(0, 5).map(item => <button key={item.page} className={page === item.page ? "active" : ""} onClick={() => setPage(item.page)}><Icon name={item.icon}/><small>{item.page}</small></button>)}</nav>
@@ -159,9 +210,9 @@ const pageDescriptions: Record<Page, string> = {
 
 function Ambient() { return <div className="ambient" aria-hidden><span className="orb one"/><span className="orb two"/><span className="orb three"/><span className="noise"/></div>; }
 
-function LockScreen({ onUnlock, dark }: { onUnlock: (e: FormEvent<HTMLFormElement>) => void; dark: boolean }) {
+function LockScreen({ onUnlock, dark, error }: { onUnlock: (e: FormEvent<HTMLFormElement>) => void; dark: boolean; error?: string }) {
   const now = new Date();
-  return <div className={`lock-screen ${dark ? "dark-theme" : ""}`}><Ambient/><div className="lock-time">{now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}<span>{now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })}</span></div><form className="lock-card" onSubmit={onUnlock}><Logo/><h1>Welcome home, Elya.</h1><p>Your days, thoughts, and little victories are waiting.</p><label><Icon name="lock" size={18}/><input name="password" type="password" placeholder="Password" autoFocus required/><button aria-label="Unlock" type="submit"><Icon name="arrow"/></button></label><small>Enter your password to open your space.</small></form></div>;
+  return <div className={`lock-screen ${dark ? "dark-theme" : ""}`}><Ambient/><div className="lock-time">{now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}<span>{now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" })}</span></div><form className="lock-card" onSubmit={onUnlock}><Logo/><h1>Welcome home, Elya.</h1><p>Your days, thoughts, and little victories are waiting.</p><label><Icon name="lock" size={18}/><input name="password" type="password" placeholder="Password" autoFocus required/><button aria-label="Unlock" type="submit"><Icon name="arrow"/></button></label><small>{error ? <b>{error}</b> : "Enter your password to open your space."}</small></form></div>;
 }
 
 function getGreeting() {
@@ -260,14 +311,14 @@ function InsightsPage({ entries, transactions }: { entries: JournalEntry[]; tran
   return <><PageHeader eyebrow="PATTERNS WORTH NOTICING" title="Insights" text="A thoughtful look back, without judgment." action={<div className="segment"><button className="active">Month</button><button>Week</button></div>}/><div className="insight-stats"><GlassCard><span className="eyebrow">TOTAL SPENT</span><strong>{fmtMoney.format(spent)}</strong><small>12% less than last month</small></GlassCard><GlassCard><span className="eyebrow">HABITS KEPT</span><strong>86%</strong><small>Your steadiest month yet</small></GlassCard><GlassCard><span className="eyebrow">JOURNAL PAGES</span><strong>{entries.length}</strong><small>Mostly written at home</small></GlassCard><GlassCard className="solid-dark"><span className="eyebrow">AVERAGE MOOD</span><strong>4.2</strong><small>Calm, with brighter weekends</small></GlassCard></div><div className="two-column"><GlassCard><SectionTitle eyebrow="INCOME & EXPENSES" title="A balanced month"/><div className="trend-chart"><div className="chart-y"><span>₱90k</span><span>₱60k</span><span>₱30k</span><span>₱0</span></div><svg viewBox="0 0 600 230" preserveAspectRatio="none"><path className="gridline" d="M0 15H600M0 80H600M0 145H600M0 215H600"/><path className="line-a" d="M0 150 C70 120 100 50 170 75 S270 125 330 60 S450 95 510 45 S560 55 600 30"/><path className="line-b" d="M0 190 C70 170 120 140 180 160 S250 115 330 150 S430 100 500 125 S560 95 600 105"/></svg></div></GlassCard><GlassCard className="takeaways"><SectionTitle eyebrow="GENTLE OBSERVATIONS" title="A few things to keep"/><div><span>01</span><p>You spent <b>12% less</b> than last month, without skipping the things you love.</p></div><div><span>02</span><p>Your morning pages tend to make for <b>calmer days</b>.</p></div><div><span>03</span><p>Saturday was your brightest day this month. Keep a little space for it.</p></div></GlassCard></div></>;
 }
 
-function SettingsPage({ dark, setDark, clock24, setClock24, entries, tasks, transactions }: { dark: boolean; setDark: (v:boolean)=>void; clock24:boolean; setClock24:(v:boolean)=>void; entries:JournalEntry[]; tasks:Task[]; transactions:Transaction[] }) {
+function SettingsPage({ onLock, saveFailed, dark, setDark, clock24, setClock24, entries, tasks, transactions }: { onLock: () => void; saveFailed: boolean; dark: boolean; setDark: (v:boolean)=>void; clock24:boolean; setClock24:(v:boolean)=>void; entries:JournalEntry[]; tasks:Task[]; transactions:Transaction[] }) {
   function download() { const blob = new Blob([JSON.stringify({ journal_entries: entries, tasks, transactions }, null, 2)], { type: "application/json" }); const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "elya-data.json"; a.click(); }
-  return <><PageHeader eyebrow="YOUR SPACE, YOUR WAY" title="Settings" text="A few thoughtful choices to make Elya feel right."/><div className="settings-layout"><GlassCard><SectionTitle eyebrow="APPEARANCE" title="How things feel"/><div className="setting-row"><i><Icon name={dark ? "moon" : "sun"}/></i><span><b>Dark mode</b><small>A softer glow for evenings</small></span><Toggle checked={dark} onChange={() => setDark(!dark)}/></div><div className="setting-row"><i><Icon name="pulse"/></i><span><b>24-hour clock</b><small>{clock24 ? "18:42 feels just right" : "6:42 PM feels just right"}</small></span><Toggle checked={clock24} onChange={() => setClock24(!clock24)}/></div></GlassCard><GlassCard><SectionTitle eyebrow="YOUR DATA" title="Always yours"/><button className="data-row" onClick={download}><Icon name="download"/><span><b>Export everything</b><small>Download a tidy JSON copy</small></span><Icon name="chevron" size={17}/></button><button className="data-row danger" onClick={() => { if(confirm("Clear all of your local Elya data?")) localStorage.clear(); }}><Icon name="trash"/><span><b>Clear local data</b><small>This cannot be undone</small></span><Icon name="chevron" size={17}/></button></GlassCard></div></>;
+  return <><PageHeader eyebrow="YOUR SPACE, YOUR WAY" title="Settings" text="A few thoughtful choices to make Elya feel right."/><div className="settings-layout"><GlassCard><SectionTitle eyebrow="APPEARANCE" title="How things feel"/><div className="setting-row"><i><Icon name={dark ? "moon" : "sun"}/></i><span><b>Dark mode</b><small>A softer glow for evenings</small></span><Toggle checked={dark} onChange={() => setDark(!dark)}/></div><div className="setting-row"><i><Icon name="pulse"/></i><span><b>24-hour clock</b><small>{clock24 ? "18:42 feels just right" : "6:42 PM feels just right"}</small></span><Toggle checked={clock24} onChange={() => setClock24(!clock24)}/></div></GlassCard><GlassCard><SectionTitle eyebrow="YOUR DATA" title="Always yours"/><button className="data-row" onClick={download}><Icon name="download"/><span><b>Export everything</b><small>Download a tidy JSON copy</small></span><Icon name="chevron" size={17}/></button><button className="data-row" onClick={onLock}><Icon name="lock"/><span><b>Lock this device</b><small>{saveFailed ? "Last change didn't save. Check your connection." : "Your data stays safe online"}</small></span><Icon name="chevron" size={17}/></button></GlassCard></div></>;
 }
 
 function JournalModal({ date, onClose, onSave }: { date:string; onClose:()=>void; onSave:(e:Omit<JournalEntry,"id">)=>void }) {
   function submit(e:FormEvent<HTMLFormElement>) { e.preventDefault(); const f = new FormData(e.currentTarget); onSave({ title:String(f.get("title")), description:String(f.get("description")), date:String(f.get("date")), location:String(f.get("location")), mood:String(f.get("mood")) as Mood }); onClose(); }
-  return <div className="modal-layer" onMouseDown={onClose}><form className="journal-modal" onSubmit={submit} onMouseDown={e=>e.stopPropagation()}><button type="button" className="modal-close" onClick={onClose}>×</button><span className="eyebrow">A NEW PAGE</span><h1>What would you like to remember?</h1><label><span>Title</span><input name="title" placeholder="Give this moment a name" required autoFocus/></label><label><span>Your thoughts</span><textarea name="description" rows={6} placeholder="Write it just as it felt…"/></label><div className="form-row"><label><span>Date</span><input name="date" type="date" defaultValue={date}/></label><label><span><Icon name="pin" size={13}/> Location</span><input name="location" placeholder="Where were you?"/></label></div><label><span>Mood</span><select name="mood"><option>Calm</option><option>Bright</option><option>Tender</option><option>Tired</option></select></label><div className="modal-actions"><button type="button" onClick={onClose}>Not now</button><ArrowButton dark type="submit">Keep this entry</ArrowButton></div></form></div>;
+  return <div className="modal-layer" onMouseDown={onClose}><form className="journal-modal" onSubmit={submit} onMouseDown={e=>e.stopPropagation()}><button type="button" className="modal-close" onClick={onClose}>×</button><span className="eyebrow">A NEW PAGE</span><h1>What do you have in mind, Elya?</h1><label><span>Title</span><input name="title" placeholder="Give this moment a name" required autoFocus/></label><label><span>Your thoughts</span><textarea name="description" rows={6} placeholder="Write it just as it felt…"/></label><div className="form-row"><label><span>Date</span><input name="date" type="date" defaultValue={date}/></label><label><span><Icon name="pin" size={13}/> Location</span><input name="location" placeholder="Where were you?"/></label></div><label><span>Mood</span><select name="mood"><option>Calm</option><option>Bright</option><option>Tender</option><option>Tired</option></select></label><div className="modal-actions"><button type="button" onClick={onClose}>Not now</button><ArrowButton dark type="submit">Keep this entry</ArrowButton></div></form></div>;
 }
 
 function QuickMenu({ onClose, onAction }: { onClose:()=>void; onAction:(p:string)=>void }) {
